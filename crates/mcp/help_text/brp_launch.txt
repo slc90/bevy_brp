@@ -10,7 +10,7 @@ If the target is not found as either type, returns an enriched error with an ava
 
 Optional args parameter passes command-line arguments to the launched process. Apps and examples both run their built binary directly, so args are appended to it unchanged.
 
-On Windows, apps using BrpExtrasPlugin or BrpRuntimePlugin request an inactive primary window by default. Pass {"target_name":"my_bevy_app","activate_window":true} to request activation. Windows decides whether the request brings the window to the foreground. Winit separately requests activation when creating a fullscreen window. The launch setting takes precedence over BRP_EXTRAS_WINDOW_FOCUSED in env.
+On Windows, BrpRuntimePlugin shows windowed Bevy windows in the background by default, including secondary windows and windows shown again via Bevy. Users can still click to focus. Standalone BrpExtrasPlugin only controls the primary window's initial focus request, which defaults to inactive on launch through MCP. Pass {"target_name":"my_bevy_app","activate_window":true} to disable Runtime background placement and request primary window activation. Windows decides whether the request brings the window to the foreground. Winit separately requests activation when creating a fullscreen window. The launch setting takes precedence over BRP_EXTRAS_WINDOW_FOCUSED in env.
 
 Port configuration:
 - `port` is the Main BRP port. `render_port` is the Render BRP port. Both must be in 1024–65534 and must differ.

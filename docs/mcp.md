@@ -27,9 +27,11 @@ whether BRP discovery confirmed each listener during startup. Supplying a pair o
 multiple instances requires both endpoints to respond. An occupied port reports its instance,
 endpoint and port before launch.
 
-On Windows, `activate_window` defaults to `false` for a windowed primary window in an App
-using Extras or Runtime. Set it to `true` to request activation. Winit requests activation when
-creating a fullscreen window.
+On Windows, `activate_window` defaults to `false`. Runtime opens windowed Bevy windows
+in the background, including secondary windows and windows shown again via Bevy.
+A user click can still focus them. Standalone Extras only sets the primary window's
+initial focus request. Pass `true` to disable Runtime background placement and request
+primary window activation. Winit requests activation when creating a fullscreen window.
 
 The wire names are `target_name` and `package_name`; those fields have not been renamed.
 If a search root contains multiple packages and the target's package directory is already known,

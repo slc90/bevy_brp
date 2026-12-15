@@ -58,6 +58,24 @@ fn main() {
         Update,
         (record_keyboard, display_input, global_state).chain(),
     );
+    if std::env::var_os("BRP_TEST_POSITION_AND_MAXIMIZE").is_some() {
+        app.add_systems(
+            Startup,
+            |mut primary: Single<&mut Window, With<PrimaryWindow>>| {
+                primary.position = WindowPosition::At(IVec2::new(48, 64));
+                primary.set_maximized(true);
+            },
+        );
+        app.add_systems(
+            Update,
+            |mut primary: Single<&mut Window, With<PrimaryWindow>>| {
+                let mut requests = primary.internal;
+                if requests.take_maximize_request() == Some(false) {
+                    primary.position = WindowPosition::At(IVec2::new(96, 110));
+                }
+            },
+        );
+    }
     let close = app.world_mut().register_system(close_window);
     app.world_mut()
         .resource_mut::<RemoteMethods>()

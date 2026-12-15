@@ -1,6 +1,8 @@
 """通过本地 MCP stdio 验证键盘的多窗口路由和 Bevy 文本编辑。"""
 
 import argparse
+import ctypes
+from ctypes import wintypes
 import hashlib
 import json
 from pathlib import Path
@@ -22,6 +24,51 @@ def process_alive(pid=None):
     if result.returncode not in (0, 1):
         raise RuntimeError(f"Could not inspect fixture PID {pid}: {result.stderr}")
     return result.returncode == 1
+
+
+def background_windows(pid):
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    user32.GetForegroundWindow.restype = wintypes.HWND
+    foreground = user32.GetForegroundWindow()
+    if not foreground:
+        raise RuntimeError("A foreground desktop window is required to compare stacking order")
+    order = []
+    callback = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+    @callback
+    def collect(hwnd, _):
+        order.append(hwnd)
+        return True
+
+    if not user32.EnumWindows(collect, 0):
+        raise ctypes.WinError(ctypes.get_last_error())
+    windows = {}
+    # Winit also owns a visible, zero-sized event target. Only compare fixture windows.
+    for handle in order:
+        owner = wintypes.DWORD()
+        hwnd = wintypes.HWND(handle)
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
+        if owner.value == pid and user32.IsWindowVisible(hwnd):
+            title = ctypes.create_unicode_buffer(128)
+            user32.GetWindowTextW(hwnd, title, len(title))
+            if title.value in {"Primary keyboard fixture", "Secondary keyboard fixture"}:
+                cloaked = wintypes.DWORD()
+                # DWMWA_CLOAKED reports whether DWM currently presents this window.
+                status = ctypes.windll.dwmapi.DwmGetWindowAttribute(
+                    hwnd, 14, ctypes.byref(cloaked), ctypes.sizeof(cloaked))
+                if status != 0:
+                    raise OSError(f"Cannot inspect DWM window state (HRESULT {status:#x})")
+                # A cloaked transition has no surface on the desktop.
+                if cloaked.value & 1:
+                    continue
+                if not user32.IsWindowEnabled(hwnd):
+                    continue
+                windows[title.value] = (bool(user32.IsZoomed(hwnd)), bool(user32.IsIconic(hwnd)))
+                assert order.index(handle) > order.index(foreground), "Fixture obscures foreground"
+                style = user32.GetWindowLongW(hwnd, -20)
+                assert not style & 0x8, "Fixture window is topmost"
+                assert not style & 0x08000000, "Fixture still rejects user activation"
+    return windows
 
 
 def binary_sha256(path):
@@ -59,6 +106,7 @@ def main():
             assert "window" not in tool["inputSchema"].get("required", [])
         (output / "tools-list.json").write_text(json.dumps(tools, indent=2), encoding="utf-8")
         launch = mcp.tool("brp_launch", {"target_name": "keyboard_windows", "search_order": "example",
+                         "env": {"BRP_TEST_POSITION_AND_MAXIMIZE": "1"},
                          "package_name": "bevy_brp_test_apps", "path": str(repo / "tests/test-app"), "port": args.port})
         pid = launch["result"][0]["pid"]
         fixture_log = Path(launch["result"][0]["log_file"])
@@ -92,6 +140,43 @@ def main():
                 if time.monotonic() >= deadline:
                     raise TimeoutError(f"State did not converge: {value}")
                 time.sleep(0.05)
+
+        both = {"Primary keyboard fixture", "Secondary keyboard fixture"}
+        wait_for(lambda: background_windows(pid), lambda windows: windows.keys() == both)
+        window_type = "bevy_window::window::Window"
+
+        wait_for(lambda: background_windows(pid),
+                 lambda windows: windows.get("Primary keyboard fixture") == (True, False))
+        call("world_mutate_components", entity=primary, component=window_type,
+             path=".internal.maximize_request", value=False)
+        wait_for(lambda: background_windows(pid),
+                 lambda windows: windows.get("Primary keyboard fixture") == (False, False))
+
+        wait_for(lambda: evidence(primary, window_type),
+                 lambda window: window["position"] == {"At": [96, 110]} and not window["focused"])
+
+        def request(path, value):
+            call("world_mutate_components", entity=secondary, component=window_type,
+                 path=path, value=value)
+
+        request(".visible", False)
+        wait_for(lambda: background_windows(pid), lambda windows: windows.keys() == {"Primary keyboard fixture"})
+        request(".visible", True)
+        wait_for(lambda: background_windows(pid), lambda windows: windows.keys() == both)
+        request(".focused", True)
+        request(".window_level", "AlwaysOnTop")
+        wait_for(lambda: evidence(secondary, window_type),
+                 lambda window: not window["focused"] and window["window_level"] == "Normal")
+        assert background_windows(pid).keys() == both
+        for field, value, expected in [
+            ("maximize_request", True, (True, False)),
+            ("maximize_request", False, (False, False)),
+            ("minimize_request", True, (False, True)),
+            ("minimize_request", False, (False, False)),
+        ]:
+            request(".internal." + field, value)
+            wait_for(lambda: background_windows(pid),
+                     lambda windows: windows.get("Secondary keyboard fixture") == expected)
 
         def click(window):
             call("brp_extras_move_mouse", window=window, position=[120, 100])

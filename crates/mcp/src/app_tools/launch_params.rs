@@ -54,7 +54,7 @@ pub struct LaunchBevyBinaryParams {
     /// Number of instances to launch (default: 1)
     #[serde(default)]
     pub instance_count: InstanceCount,
-    /// Request initial activation of the primary window on Windows (default: false)
+    /// Request primary window activation and opt out of Runtime background placement on Windows (default: false)
     #[serde(default)]
     pub activate_window: bool,
     /// Optional environment variables to set on the launched process

@@ -50,6 +50,7 @@ once_cell = "1.21.4"
 paste = "1.0"
 proc-macro2 = "1.0.107"
 quote = "1.0.47"
+raw-window-handle = "0.6.2"
 regex = "1.13.1"
 reqwest = { version = "0.13.5", features = ["blocking", "json", "stream"] }
 rmcp = { version = "3.5.1", features = ["server", "transport-io"] }
@@ -73,6 +74,7 @@ tracing = { version = "0.1.44", features = [
 tracing-appender = "0.2"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 uuid = { version = "1.26.0", default-features = false, features = ["v4"] }
+winsafe = { version = "0.0.29", default-features = false, features = ["dwm"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

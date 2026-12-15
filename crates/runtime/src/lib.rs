@@ -8,6 +8,8 @@
 
 mod http;
 mod progress;
+#[cfg(windows)]
+mod windows;
 
 use std::time::Duration;
 
@@ -24,8 +26,15 @@ use self::http::BrpRemoteHttpPlugin;
 /// transport. Use `BrpExtrasPlugin` when the App already owns an upstream
 /// transport.
 ///
-/// On Windows, Runtime shares [`struct@BrpExtrasPlugin`]'s `BRP_EXTRAS_WINDOW_FOCUSED`
-/// override for the primary window's initial focus request.
+/// On Windows, windowed Bevy windows open and reappear behind other windows by default.
+/// Runtime defers visible windows until Winit has created their handles. It suppresses
+/// programmatic focus and always-on-top requests on [`Window`] through `PostUpdate`.
+/// Background maximize, minimize and restore requests preserve the foreground window.
+/// Clicking a window still focuses it. Initially hidden windows wait for the host to
+/// show them. Fullscreen windows and direct native calls remain under host control.
+/// If native placement fails, Runtime logs a warning and falls back to Winit visibility.
+/// Set `BRP_EXTRAS_WINDOW_FOCUSED=true` (MCP `activate_window: true`) to disable this
+/// policy and request primary window activation. Other values use the default.
 ///
 /// ```no_run
 /// use bevy::prelude::*;
@@ -88,6 +97,11 @@ impl Plugin for BrpRuntimePlugin {
             BrpExtrasPlugin::without_http_transport(),
             BrpRemoteHttpPlugin::new(self.request_deadline, self.main_port, self.render_port),
         ));
+        #[cfg(windows)]
+        windows::install(
+            app,
+            std::env::var_os("BRP_EXTRAS_WINDOW_FOCUSED").as_deref(),
+        );
     }
 
     fn finish(&self, app: &mut App) {
