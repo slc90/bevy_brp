@@ -17,7 +17,7 @@ use super::config::LaunchParams;
 use super::config::LaunchResult;
 use super::constants::ERROR_CHAIN_FIELD;
 use super::constants::ERROR_FIELD;
-use super::ports::{LaunchPorts, PortPair, plan_ports};
+use super::ports::{InstancePorts, LaunchPorts, plan_ports};
 use super::startup::{StartingInstance, check_ports_available, wait_for_listeners};
 use crate::app_tools::launch_params::LaunchBevyBinaryParams;
 use crate::app_tools::launch_params::SearchOrder;
@@ -37,13 +37,13 @@ pub(in crate::app_tools) struct PendingLaunch {
     instances: Vec<StartingInstance>,
     result: LaunchResult,
     started_at: Instant,
-    require_both: bool,
+    require_all: bool,
     _port_check: MutexGuard<'static, ()>,
 }
 
 impl PendingLaunch {
     pub(in crate::app_tools) async fn verify(mut self) -> Result<LaunchResult> {
-        wait_for_listeners(&mut self.instances, self.require_both).await?;
+        wait_for_listeners(&mut self.instances, self.require_all).await?;
         let instances = self
             .instances
             .into_iter()
@@ -59,7 +59,7 @@ fn prepare_launch_environment<T: config::LaunchConfigTrait>(
     config: &T,
     target: &BevyTarget,
     executable: &Path,
-    ports: PortPair,
+    ports: InstancePorts,
     override_env: bool,
 ) -> Result<(Command, PathBuf, PathBuf, File)> {
     let manifest_dir = build::validate_manifest_directory(&target.manifest)?;
@@ -89,9 +89,9 @@ fn launch_instances<T: config::LaunchConfigTrait>(
     port_plan: &LaunchPorts,
     request: &Sender<()>,
 ) -> Result<Vec<StartingInstance>> {
-    check_ports_available(&port_plan.pairs)?;
-    let mut instances = Vec::with_capacity(port_plan.pairs.len());
-    for &ports in &port_plan.pairs {
+    check_ports_available(&port_plan.instances)?;
+    let mut instances = Vec::with_capacity(port_plan.instances.len());
+    for &ports in &port_plan.instances {
         if request.is_closed() {
             return Err(Error::tool_call_failed("Launch cancelled").into());
         }
@@ -133,6 +133,7 @@ pub(in crate::app_tools) fn launch_bevy_target(
         params.render_port,
         params.ports_from_config,
         params.instance_count,
+        params.headless,
     )?;
 
     let search_roots = targets::resolve_search_paths(params.path.as_deref())?;
@@ -244,7 +245,7 @@ fn launch_target_with_cached<T: config::LaunchConfigTrait>(
         instances,
         result,
         started_at: launch_start,
-        require_both: port_plan.require_both,
+        require_all: port_plan.require_all,
         _port_check: port_check,
     })
 }

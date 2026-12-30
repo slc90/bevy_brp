@@ -10,21 +10,25 @@ use crate::error::{Error, Result};
 const DEFAULT_RENDER_PORT: Port = Port(15703);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct PortPair {
+pub(super) struct InstancePorts {
     pub(super) main: Port,
-    pub(super) render: Port,
+    pub(super) render: Option<Port>,
 }
 
-impl PortPair {
-    pub(super) const fn endpoints(self) -> [(&'static str, Port); 2] {
-        [("Main", self.main), ("Render", self.render)]
+impl InstancePorts {
+    pub(super) fn endpoints(self) -> impl Iterator<Item = (&'static str, Port)> {
+        std::iter::once(("Main", self.main)).chain(self.render.map(|port| ("Render", port)))
+    }
+
+    pub(super) fn ready(self, [main, render]: [bool; 2]) -> bool {
+        main && (self.render.is_none() || render)
     }
 }
 
 pub(super) struct LaunchPorts {
-    pub(super) pairs: Vec<PortPair>,
+    pub(super) instances: Vec<InstancePorts>,
     pub(super) override_env: bool,
-    pub(super) require_both: bool,
+    pub(super) require_all: bool,
 }
 
 pub(super) fn plan_ports(
@@ -32,6 +36,7 @@ pub(super) fn plan_ports(
     render: Option<Port>,
     from_config: bool,
     count: InstanceCount,
+    headless: bool,
 ) -> Result<LaunchPorts> {
     if from_config && main.is_none() {
         return Err(port_parameter_error(
@@ -39,37 +44,42 @@ pub(super) fn plan_ports(
             "ports_from_config=true requires port",
         ));
     }
-    if from_config && render.is_none() {
+    if headless && render.is_some() {
+        return Err(port_parameter_error(
+            "render_port",
+            "headless=true does not use render_port",
+        ));
+    }
+    if !headless && from_config && render.is_none() {
         return Err(port_parameter_error(
             "render_port",
             "ports_from_config=true requires render_port",
         ));
     }
-    let base = match (main, render) {
-        (None, None) => PortPair {
-            main: Port::default(),
-            render: DEFAULT_RENDER_PORT,
-        },
-        (Some(main), Some(render)) => PortPair { main, render },
-        (Some(main), None) => PortPair {
-            main,
-            render: offset_port("Render", main, 1, 1)?,
-        },
+    let render_port = match (main, render) {
+        _ if headless => None,
+        (None, None) => Some(DEFAULT_RENDER_PORT),
+        (Some(main), Some(render)) if main == render => {
+            return Err(port_parameter_error(
+                "render_port",
+                "Main and Render ports must differ",
+            ));
+        }
+        (Some(_), Some(render)) => Some(render),
+        (Some(main), None) => Some(offset_port("Render", main, 1, 1)?),
         (None, Some(_)) => {
             return Err(port_parameter_error("port", "render_port requires port"));
         }
     };
-    if base.main == base.render {
-        return Err(port_parameter_error(
-            "render_port",
-            "Main and Render ports must differ",
-        ));
-    }
+    let base = InstancePorts {
+        main: main.unwrap_or_default(),
+        render: render_port,
+    };
 
     Ok(LaunchPorts {
-        pairs: allocate_pairs(base, count)?,
+        instances: allocate_instances(base, count)?,
         override_env: *count > 1 || (main.is_some() && !from_config),
-        require_both: *count > 1 || render.is_some(),
+        require_all: headless || *count > 1 || render.is_some(),
     })
 }
 
@@ -81,26 +91,30 @@ fn port_parameter_error(field: &str, message: &str) -> Report<Error> {
     .into()
 }
 
-fn allocate_pairs(base: PortPair, count: InstanceCount) -> Result<Vec<PortPair>> {
+fn allocate_instances(base: InstancePorts, count: InstanceCount) -> Result<Vec<InstancePorts>> {
     let mut used = HashSet::with_capacity(usize::from(*count) * 2);
-    let mut pairs = Vec::with_capacity(usize::from(*count));
+    let mut instances = Vec::with_capacity(usize::from(*count));
     let mut offset = 0;
 
     for instance in 1..=*count {
         loop {
             let main = offset_port("Main", base.main, offset, instance)?;
-            let render = offset_port("Render", base.render, offset, instance)?;
+            let render = base
+                .render
+                .map(|port| offset_port("Render", port, offset, instance))
+                .transpose()?;
             offset += 1;
-            if used.contains(&main) || used.contains(&render) {
+            if used.contains(&main) || render.is_some_and(|port| used.contains(&port)) {
                 continue;
             }
-            used.extend([main, render]);
-            pairs.push(PortPair { main, render });
+            used.insert(main);
+            used.extend(render);
+            instances.push(InstancePorts { main, render });
             break;
         }
     }
 
-    Ok(pairs)
+    Ok(instances)
 }
 
 fn offset_port(endpoint: &str, base: Port, offset: u32, instance: u16) -> Result<Port> {
@@ -119,33 +133,104 @@ mod tests {
     use super::*;
 
     #[test]
-    fn launch_port_plan_distinguishes_default_app_config_and_overrides() {
-        let default = plan_ports(None, None, false, InstanceCount(1)).unwrap();
+    fn headless_config_checks_only_main_even_at_the_port_limit() {
+        let port = Port(MAX_VALID_PORT);
+        let plan = plan_ports(Some(port), None, true, InstanceCount(1), true).unwrap();
+        assert!(!plan.override_env);
+        assert!(plan.require_all);
         assert_eq!(
-            default.pairs,
-            [PortPair {
+            plan.instances[0].endpoints().collect::<Vec<_>>(),
+            [("Main", port)]
+        );
+        assert!(plan.instances[0].ready([true, false]));
+        assert!(!plan.instances[0].ready([false, true]));
+    }
+
+    #[test]
+    fn headless_instances_use_consecutive_main_ports() {
+        let plan = plan_ports(None, None, false, InstanceCount(3), true).unwrap();
+        assert!(plan.override_env);
+        assert_eq!(
+            plan.instances
+                .iter()
+                .map(|ports| (ports.main.0, ports.render))
+                .collect::<Vec<_>>(),
+            [(15702, None), (15703, None), (15704, None)]
+        );
+        assert!(
+            plan_ports(
+                Some(Port(MAX_VALID_PORT)),
+                None,
+                false,
+                InstanceCount(2),
+                true
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn headless_rejects_a_render_override() {
+        let Err(error) = plan_ports(
+            Some(Port(9000)),
+            Some(Port(9001)),
+            false,
+            InstanceCount(1),
+            true,
+        ) else {
+            panic!("headless launch accepted a render port");
+        };
+        match error.current_context() {
+            Error::ToolCall {
+                details: Some(details),
+                ..
+            } => assert_eq!(
+                details,
+                &json!({"stage":"parameter_validation","field":"render_port"})
+            ),
+            other => panic!("expected structured parameter error, got {other}"),
+        }
+    }
+
+    #[test]
+    fn launch_port_plan_distinguishes_default_app_config_and_overrides() {
+        let default = plan_ports(None, None, false, InstanceCount(1), false).unwrap();
+        assert_eq!(
+            default.instances,
+            [InstancePorts {
                 main: Port(15702),
-                render: Port(15703)
+                render: Some(Port(15703))
             }]
         );
         assert!(!default.override_env);
+        assert!(!default.require_all);
+        assert!(!default.instances[0].ready([true, false]));
+        assert!(default.instances[0].ready([true, true]));
 
-        let app = plan_ports(Some(Port(9000)), Some(Port(9010)), true, InstanceCount(1)).unwrap();
+        let app = plan_ports(
+            Some(Port(9000)),
+            Some(Port(9010)),
+            true,
+            InstanceCount(1),
+            false,
+        )
+        .unwrap();
         assert_eq!(
-            app.pairs,
-            [PortPair {
+            app.instances,
+            [InstancePorts {
                 main: Port(9000),
-                render: Port(9010)
+                render: Some(Port(9010))
             }]
         );
         assert!(!app.override_env);
+        assert!(app.require_all);
 
-        let explicit = plan_ports(Some(Port(9000)), None, false, InstanceCount(1)).unwrap();
+        let explicit = plan_ports(Some(Port(9000)), None, false, InstanceCount(1), false).unwrap();
         assert_eq!(
-            explicit.pairs,
-            [PortPair {
+            explicit.instances,
+            [InstancePorts {
                 main: Port(9000),
-                render: Port(9001)
+                render: Some(Port(9001))
             }]
         );
         assert!(explicit.override_env);
@@ -153,22 +238,29 @@ mod tests {
 
     #[test]
     fn launch_port_plan_allocates_unique_adjacent_and_nonadjacent_pairs() {
-        let default = plan_ports(None, None, false, InstanceCount(3)).unwrap();
+        let default = plan_ports(None, None, false, InstanceCount(3), false).unwrap();
         assert_eq!(
             default
-                .pairs
+                .instances
                 .iter()
-                .map(|pair| (pair.main.0, pair.render.0))
+                .map(|pair| (pair.main.0, pair.render.unwrap().0))
                 .collect::<Vec<_>>(),
             [(15702, 15703), (15704, 15705), (15706, 15707)]
         );
         assert!(default.override_env);
 
-        let app = plan_ports(Some(Port(9000)), Some(Port(9002)), true, InstanceCount(5)).unwrap();
+        let app = plan_ports(
+            Some(Port(9000)),
+            Some(Port(9002)),
+            true,
+            InstanceCount(5),
+            false,
+        )
+        .unwrap();
         assert_eq!(
-            app.pairs
+            app.instances
                 .iter()
-                .map(|pair| (pair.main.0, pair.render.0))
+                .map(|pair| (pair.main.0, pair.render.unwrap().0))
                 .collect::<Vec<_>>(),
             [
                 (9000, 9002),
@@ -193,7 +285,7 @@ mod tests {
             (high, None, false, 1),
             (Some(Port(MAX_VALID_PORT - 1)), high, false, 2),
         ] {
-            assert!(plan_ports(main, render, from_config, InstanceCount(count)).is_err());
+            assert!(plan_ports(main, render, from_config, InstanceCount(count), false).is_err());
         }
     }
 }

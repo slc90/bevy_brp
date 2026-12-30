@@ -12,7 +12,7 @@ use tracing::info;
 
 use super::constants::CARGO_RELEASE_FLAG;
 use super::logging;
-use super::ports::PortPair;
+use super::ports::InstancePorts;
 use crate::app_tools::constants::CARGO_BUILD_SUBCOMMAND;
 use crate::app_tools::constants::CARGO_COMMAND_NAME;
 use crate::app_tools::constants::CARGO_MESSAGE_FORMAT_JSON_FLAG;
@@ -51,12 +51,15 @@ pub(super) fn validate_manifest_directory(manifest_path: &Path) -> Result<&Path>
     })
 }
 
-fn set_brp_env_vars(command: &mut Command, override_ports: Option<PortPair>) {
+fn set_brp_env_vars(command: &mut Command, override_ports: Option<InstancePorts>) {
     if let Some(ports) = override_ports {
         command.env(BRP_EXTRAS_PORT_ENV_VAR, ports.main.to_string());
-        command.env(RENDER_PORT_ENV_VAR, ports.render.to_string());
     } else {
         command.env_remove(BRP_EXTRAS_PORT_ENV_VAR);
+    }
+    if let Some(render) = override_ports.and_then(|ports| ports.render) {
+        command.env(RENDER_PORT_ENV_VAR, render.to_string());
+    } else {
         command.env_remove(RENDER_PORT_ENV_VAR);
     }
 }
@@ -97,7 +100,7 @@ pub(super) fn setup_launch_logging(
 
 pub(super) fn build_app_command(
     binary_path: &Path,
-    override_ports: Option<PortPair>,
+    override_ports: Option<InstancePorts>,
     env: Option<&HashMap<String, String>>,
     command_line_arguments: Option<&[String]>,
     activate_window: bool,
@@ -281,12 +284,20 @@ mod tests {
         ]);
         for (ports, main, render) in [
             (
-                Some(PortPair {
+                Some(InstancePorts {
                     main: Port(9010),
-                    render: Port(9020),
+                    render: Some(Port(9020)),
                 }),
                 Some("9010"),
                 Some("9020"),
+            ),
+            (
+                Some(InstancePorts {
+                    main: Port(9010),
+                    render: None,
+                }),
+                Some("9010"),
+                None,
             ),
             (None, None, None),
         ] {

@@ -48,7 +48,11 @@ pub struct LaunchBevyBinaryParams {
     #[serde(default)]
     #[to_metadata(skip_if_none)]
     pub render_port: Option<Port>,
-    /// Single instance uses the supplied App-configured pair without environment overrides
+    /// Check only Main BRP and require it to respond (default: false). Pass any App-specific
+    /// headless switch separately in args. Omit render_port when enabled.
+    #[serde(default)]
+    pub headless: bool,
+    /// Single instance uses the supplied App-configured ports without environment overrides
     #[serde(default)]
     pub ports_from_config: bool,
     /// Number of instances to launch (default: 1)
@@ -84,6 +88,7 @@ impl LaunchBevyBinaryParams {
             port: self.port,
             render_port: self.render_port,
             ports_from_config: self.ports_from_config,
+            headless: self.headless,
             instance_count: self.instance_count,
             activate_window: self.activate_window,
             env: self.env.clone(),
@@ -96,6 +101,21 @@ impl LaunchBevyBinaryParams {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn headless_is_an_optional_boolean_independent_of_app_arguments() {
+        let mut request = serde_json::json!({"target_name":"example","args":["--headless"]});
+        let parse = |value| serde_json::from_value::<LaunchBevyBinaryParams>(value);
+        let default = parse(request.clone()).unwrap();
+        assert!(!default.to_launch_params("debug").headless);
+
+        request["headless"] = true.into();
+        let enabled = parse(request.clone()).unwrap();
+        assert!(enabled.to_launch_params("debug").headless);
+
+        request["headless"] = "true".into();
+        assert!(parse(request).is_err());
+    }
 
     #[test]
     fn window_startup_focus_is_optional_and_must_be_boolean() {

@@ -12,7 +12,12 @@ Optional args parameter passes command-line arguments to the launched process. A
 
 On Windows, BrpRuntimePlugin shows windowed Bevy windows in the background by default, including secondary windows and windows shown again via Bevy. Users can still click to focus. Standalone BrpExtrasPlugin only controls the primary window's initial focus request, which defaults to inactive on launch through MCP. Pass {"target_name":"my_bevy_app","activate_window":true} to disable Runtime background placement and request primary window activation. Windows decides whether the request brings the window to the foreground. Winit separately requests activation when creating a fullscreen window. The launch setting takes precedence over BRP_EXTRAS_WINDOW_FOCUSED in env.
 
-Port configuration:
+Headless targets:
+- Set `headless` to true for an App that exposes only Main BRP. This option controls port allocation and discovery. Pass any switch required by the App separately in `args`. For example, {"target_name":"my_bevy_app","headless":true,"port":9000,"ports_from_config":true,"args":["--headless"]}.
+- Omit `render_port`. Only Main is checked for availability and must respond to BRP discovery within eight seconds. A single instance uses Main 15702 by default. With `ports_from_config=true`, supply the App's Main `port`. Multiple instances use consecutive Main ports. Managed overrides set only BRP_EXTRAS_PORT. The child environment always clears BRP_EXTRAS_RENDER_PORT.
+- Each instance reports `pid`, `log_file`, its Main `port`, `main_listening: true`, `render_port: null` and `render_listening: false`.
+
+Port configuration with `headless` omitted or false:
 - `port` is the Main BRP port. `render_port` is the Render BRP port. Both must be in 1024–65534 and must differ.
 - For a single instance at the library defaults, omit both fields. The connection targets are Main 15702 and Render 15703.
 - To use a single instance's existing App configuration, map its Main and Render settings to the generic fields `port` and `render_port`, then set `ports_from_config=true`. Example: {"target_name":"my_bevy_app","port":9000,"render_port":9020,"ports_from_config":true}. The caller reads and interprets the App configuration when supplied by the user. MCP receives the port numbers.

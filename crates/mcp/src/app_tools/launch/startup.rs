@@ -13,7 +13,7 @@ use serde_json::json;
 use tracing::warn;
 
 use super::config::LaunchedInstance;
-use super::ports::PortPair;
+use super::ports::InstancePorts;
 use crate::app_tools::process;
 use crate::brp_tools::{BrpClient, Port, ResponseStatus};
 use crate::error::{Error, Result};
@@ -54,12 +54,12 @@ fn is_brp_ipv4_address(address: Ipv4Addr) -> bool {
 pub(super) struct StartingInstance {
     child: Option<Child>,
     log_file: PathBuf,
-    ports: PortPair,
+    ports: InstancePorts,
     listeners: [bool; 2],
 }
 
 impl StartingInstance {
-    pub(super) const fn new(child: Child, log_file: PathBuf, ports: PortPair) -> Self {
+    pub(super) const fn new(child: Child, log_file: PathBuf, ports: InstancePorts) -> Self {
         Self {
             child: Some(child),
             log_file,
@@ -75,21 +75,19 @@ impl StartingInstance {
             .ok_or_else(|| Error::InvalidState("No process to finish launching".to_owned()))?;
         let pid = child.id();
         process::reap_app_process(child);
-        Ok(LaunchedInstance {
+        Ok(LaunchedInstance::new(
             pid,
-            log_file: self.log_file.display().to_string(),
-            port: self.ports.main,
-            render_port: self.ports.render,
-            main_listening: self.listeners[0],
-            render_listening: self.listeners[1],
-        })
+            &self.log_file,
+            self.ports,
+            self.listeners,
+        ))
     }
 
     fn early_exit(&self, instance: usize, pid: u32, status: ExitStatus) -> Report<Error> {
         match runtime_bind_failure(&self.log_file) {
             Ok(Some((endpoint, port))) => {
                 let planned_port = if endpoint == "Main" {
-                    self.ports.main
+                    Some(self.ports.main)
                 } else {
                     self.ports.render
                 };
@@ -97,9 +95,14 @@ impl StartingInstance {
                     Some(port) => {
                         format!("Instance {instance} failed to bind its {endpoint} port {port}")
                     }
-                    None => format!(
-                        "Instance {instance} reported a {endpoint} bind failure. Its requested connection port was {planned_port}."
-                    ),
+                    None => match planned_port {
+                        Some(planned) => format!(
+                            "Instance {instance} reported a {endpoint} bind failure. Its requested connection port was {planned}."
+                        ),
+                        None => format!(
+                            "Instance {instance} reported an unrequested {endpoint} bind failure."
+                        ),
+                    },
                 };
                 return Error::tool_call_failed_with_details(message, json!({
                     "stage":"listener_startup", "instance":instance, "endpoint":endpoint,
@@ -155,8 +158,8 @@ fn endpoint_error(
     .into()
 }
 
-pub(super) fn check_ports_available(pairs: &[PortPair]) -> Result<()> {
-    for (index, pair) in pairs.iter().enumerate() {
+pub(super) fn check_ports_available(instances: &[InstancePorts]) -> Result<()> {
+    for (index, pair) in instances.iter().enumerate() {
         for (endpoint, port) in pair.endpoints() {
             TcpListener::bind((Ipv4Addr::LOCALHOST, *port)).map_err(|error| {
                 endpoint_error("port_preflight", index + 1, endpoint, port, error)
@@ -168,7 +171,7 @@ pub(super) fn check_ports_available(pairs: &[PortPair]) -> Result<()> {
 
 pub(super) async fn wait_for_listeners(
     instances: &mut [StartingInstance],
-    require_both: bool,
+    require_all: bool,
 ) -> Result<()> {
     let deadline = Instant::now() + LISTENER_STARTUP_TIMEOUT;
     loop {
@@ -192,11 +195,7 @@ pub(super) async fn wait_for_listeners(
                 return Err(instance.early_exit(index + 1, pid, status));
             }
 
-            for ((endpoint, port), ready) in instance
-                .ports
-                .endpoints()
-                .into_iter()
-                .zip(&mut instance.listeners)
+            for ((endpoint, port), ready) in instance.ports.endpoints().zip(&mut instance.listeners)
             {
                 let Some(owners) = listeners.get(&port) else {
                     *ready = false;
@@ -231,18 +230,15 @@ pub(super) async fn wait_for_listeners(
         )).await;
         if instances
             .iter()
-            .all(|instance| instance.listeners == [true; 2])
+            .all(|instance| instance.ports.ready(instance.listeners))
         {
             return Ok(());
         }
         if Instant::now() >= deadline {
-            if require_both {
+            if require_all {
                 for (index, instance) in instances.iter().enumerate() {
-                    for ((endpoint, port), ready) in instance
-                        .ports
-                        .endpoints()
-                        .into_iter()
-                        .zip(instance.listeners)
+                    for ((endpoint, port), ready) in
+                        instance.ports.endpoints().zip(instance.listeners)
                     {
                         if !ready {
                             return Err(endpoint_error(
@@ -322,6 +318,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn launch_result_reports_only_the_planned_endpoints() {
+        for (render, listeners, expected_port, expected_listening) in [
+            (None, [true, false], json!(null), false),
+            (Some(Port(9001)), [true, true], json!(9001), true),
+        ] {
+            let ports = InstancePorts {
+                main: Port(9000),
+                render,
+            };
+            let instance = LaunchedInstance::new(42, Path::new("app.log"), ports, listeners);
+            let result = serde_json::to_value(instance).unwrap();
+            assert_eq!(result["port"], 9000);
+            assert_eq!(result["main_listening"], true);
+            assert_eq!(result.get("render_port"), Some(&expected_port));
+            assert_eq!(result["render_listening"], expected_listening);
+        }
+    }
+
+    #[test]
     fn launch_port_probe_prefers_ipv4_and_recognizes_dual_stack_candidates() {
         let mut owners = ListenerOwners::default();
         owners.record("127.0.0.2".parse().unwrap(), vec![11]);
@@ -344,9 +359,9 @@ mod tests {
         let main = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let main_port = Port::try_from(main.local_addr().unwrap().port()).unwrap();
         drop(main);
-        let error = check_ports_available(&[PortPair {
+        let error = check_ports_available(&[InstancePorts {
             main: main_port,
-            render,
+            render: Some(render),
         }])
         .unwrap_err();
         match error.current_context() {

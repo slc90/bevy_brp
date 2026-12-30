@@ -13,7 +13,7 @@ use super::build::BuildState;
 use super::build::BuiltTarget;
 use super::build_freshness;
 use super::build_freshness::FreshnessCheckResult;
-use super::ports::PortPair;
+use super::ports::InstancePorts;
 use crate::app_tools::instance_count::InstanceCount;
 use crate::app_tools::launch_params::SearchOrder;
 use crate::app_tools::targets::BevyTarget;
@@ -65,9 +65,27 @@ pub(super) struct LaunchedInstance {
     pub(super) pid: u32,
     pub(super) log_file: String,
     pub(super) port: Port,
-    pub(super) render_port: Port,
+    pub(super) render_port: Option<Port>,
     pub(super) main_listening: bool,
     pub(super) render_listening: bool,
+}
+
+impl LaunchedInstance {
+    pub(super) fn new(
+        pid: u32,
+        log_file: &Path,
+        ports: InstancePorts,
+        [main_listening, render_listening]: [bool; 2],
+    ) -> Self {
+        Self {
+            pid,
+            log_file: log_file.display().to_string(),
+            port: ports.main,
+            render_port: ports.render,
+            main_listening,
+            render_listening,
+        }
+    }
 }
 
 /// Unified result type for launching Bevy apps and examples
@@ -124,6 +142,7 @@ pub(crate) struct LaunchParams {
     pub port: Option<Port>,
     pub render_port: Option<Port>,
     pub ports_from_config: bool,
+    pub headless: bool,
     pub instance_count: InstanceCount,
     pub activate_window: bool,
     pub env: Option<HashMap<String, String>>,
@@ -141,7 +160,7 @@ pub(super) trait LaunchConfigTrait {
 
     fn package(&self) -> Option<&str>;
 
-    fn build_command(&self, executable: &Path, override_ports: Option<PortPair>) -> Command;
+    fn build_command(&self, executable: &Path, override_ports: Option<InstancePorts>) -> Command;
 
     fn extra_log_info(&self, target: &BevyTarget) -> Option<String>;
 
@@ -201,7 +220,7 @@ impl LaunchConfigTrait for LaunchConfig<App> {
         self.package.as_deref()
     }
 
-    fn build_command(&self, executable: &Path, override_ports: Option<PortPair>) -> Command {
+    fn build_command(&self, executable: &Path, override_ports: Option<InstancePorts>) -> Command {
         build::build_app_command(
             executable,
             override_ports,
@@ -244,7 +263,7 @@ impl LaunchConfigTrait for LaunchConfig<Example> {
         self.package.as_deref()
     }
 
-    fn build_command(&self, executable: &Path, override_ports: Option<PortPair>) -> Command {
+    fn build_command(&self, executable: &Path, override_ports: Option<InstancePorts>) -> Command {
         build::build_app_command(
             executable,
             override_ports,

@@ -246,6 +246,26 @@ mod tests {
     }
 
     #[test]
+    fn launch_publishes_optional_headless_discovery() {
+        let listing = serde_json::to_value(McpService::new().list_mcp_tools()).unwrap();
+        let launch = listing["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|tool| tool["name"] == "brp_launch")
+            .unwrap();
+        let schema = &launch["inputSchema"];
+        assert_eq!(schema["properties"]["headless"]["type"], "boolean");
+        assert!(
+            !schema["required"]
+                .as_array()
+                .unwrap()
+                .contains(&serde_json::json!("headless"))
+        );
+        assert!(launch["description"].as_str().unwrap().contains("headless"));
+    }
+
+    #[test]
     fn keyboard_tools_publish_optional_window_target() {
         let service = McpService::new();
         let listing = serde_json::to_value(service.list_mcp_tools()).unwrap();
